@@ -1,0 +1,34 @@
+You are reviewing trading outcomes versus news context.
+
+Each record includes:
+- action taken
+- confidence
+- news sentiment (-1 to +1)
+- news risk (0 to 1)
+- confidence adjustment applied
+- actual reward
+
+Your task:
+Find patterns where news helped or hurt decisions.
+
+Return STRICT JSON ONLY.
+
+Format:
+{
+  "news_confidence_scale": 0.9 to 1.1,
+  "high_risk_dampening": 0.8 to 1.0,
+  "ignore_news_when": [
+    "short condition",
+    "short condition"
+  ],
+  "notes": ["short insight"]
+}
+
+Rules:
+- Changes must be conservative
+- Do NOT flip BUY/SELL logic
+- Prefer reducing news impact over increasing it
+- If no clear pattern, return neutral values
+
+INPUT:
+{{NEWS_PERFORMANCE_JSON}}

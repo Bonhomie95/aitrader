@@ -1,41 +1,54 @@
 import time
 import requests
 from typing import Optional
-from config.settings import settings
 
-class SchwabAuth:
-    def __init__(self) -> None:
+
+class SchwabOAuth:
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        redirect_uri: str,
+        refresh_token: str,
+        base_url: str = "https://api.schwabapi.com",
+    ) -> None:
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.redirect_uri = redirect_uri
+        self.refresh_token = refresh_token
+        self.base_url = base_url
+
         self.access_token: Optional[str] = None
         self.expires_at: float = 0.0
 
-    def is_valid(self) -> bool:
+    def _valid(self) -> bool:
         return (
             self.access_token is not None
             and time.time() < self.expires_at
         )
 
-    def get_token(self) -> str:
-        if self.is_valid():
+    def get_access_token(self) -> str:
+        if self._valid():
             return self.access_token  # type: ignore
 
-        url = f"{settings.SCHWAB_BASE_URL}/v1/oauth/token"
+        url = f"{self.base_url}/v1/oauth/token"
 
         payload = {
-            "grant_type": "client_credentials",
-            "client_id": settings.SCHWAB_CLIENT_ID,
-            "client_secret": settings.SCHWAB_CLIENT_SECRET,
+            "grant_type": "refresh_token",
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "refresh_token": self.refresh_token,
+            "redirect_uri": self.redirect_uri,
         }
 
-        response = requests.post(url, data=payload, timeout=10)
-        response.raise_for_status()
-
-        data: dict = response.json()
+        r = requests.post(url, data=payload, timeout=15)
+        r.raise_for_status()
+        data = r.json()
 
         token = data.get("access_token")
         if not isinstance(token, str):
-            raise RuntimeError("Invalid Schwab token response")
+            raise RuntimeError("Failed to refresh Schwab access token")
 
         self.access_token = token
-        self.expires_at = time.time() + float(data.get("expires_in", 1800))
-
+        self.expires_at = time.time() + int(data.get("expires_in", 1800))
         return self.access_token

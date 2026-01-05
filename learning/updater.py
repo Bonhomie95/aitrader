@@ -3,6 +3,7 @@ from learning.outcomes import evaluate_outcome
 from learning.reward import compute_reward
 from learning.memory import update_action_stats
 
+
 def process_prediction(
     prediction_id: int,
     symbol: str,
@@ -10,6 +11,7 @@ def process_prediction(
     confidence: float,
     entry_price: float,
     exit_price: float,
+    regime: str,
 ):
     outcome = evaluate_outcome(action, entry_price, exit_price)
     reward = compute_reward(outcome, confidence)
@@ -18,10 +20,20 @@ def process_prediction(
     conn.execute(
         """
         INSERT INTO performance
-        (prediction_id, symbol, action, confidence, outcome, reward)
-        VALUES (?, ?, ?, ?, ?, ?)
+        (prediction_id, symbol, action, confidence, regime, entry_price, exit_price, outcome, reward)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (prediction_id, symbol, action, confidence, outcome, reward),
+        (
+            int(prediction_id),
+            symbol,
+            action,
+            float(confidence),
+            regime,
+            float(entry_price),
+            float(exit_price),
+            float(outcome),
+            float(reward),
+        ),
     )
     conn.commit()
 

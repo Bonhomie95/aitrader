@@ -1,0 +1,23 @@
+You are analyzing financial news for a single symbol.
+
+Return STRICT JSON ONLY.
+
+Score sentiment and risk based on the headlines and summaries.
+Do NOT predict price. Do NOT recommend BUY/SELL.
+
+Return format:
+{
+  "sentiment": -1.0 to 1.0,
+  "risk": 0.0 to 1.0,
+  "signals": ["short phrase", "short phrase"],
+  "confidence_adjust": -0.05 to 0.05
+}
+
+Rules:
+- sentiment < 0 is negative, > 0 positive
+- risk close to 1.0 means high uncertainty / event risk
+- confidence_adjust should be small and conservative
+- If news is mixed or unclear, set confidence_adjust = 0
+
+INPUT:
+{{NEWS_JSON}}

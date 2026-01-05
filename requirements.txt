@@ -14,3 +14,5 @@ sqlalchemy==2.0.31
 
 # logging / utils
 pytz==2024.1
+fastapi
+uvicorn

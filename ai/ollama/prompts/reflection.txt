@@ -1,0 +1,30 @@
+You are improving a trading decision system.
+
+You will receive:
+- recent prediction outcomes (action, confidence, reward)
+- regimes (bull/bear/sideways)
+- action stats summary
+
+Your task:
+Return STRICT JSON ONLY (no markdown). Keep changes small.
+
+Return format:
+{
+  "threshold_delta": -0.02,
+  "action_adjust": {"BUY": 0.03, "SELL": -0.04, "HOLD": 0.00},
+  "regime_adjust": {
+    "bull": {"BUY": 0.02, "SELL": -0.03},
+    "bear": {"SELL": 0.02, "BUY": -0.03},
+    "sideways": {"BUY": -0.03, "SELL": -0.03, "HOLD": 0.02}
+  },
+  "notes": ["short note", "short note"]
+}
+
+Rules:
+- threshold_delta must be between -0.05 and +0.05
+- action_adjust values each between -0.05 and +0.05
+- regime_adjust values each between -0.05 and +0.05
+- prefer conservative changes
+
+INPUT:
+{{REFLECTION_INPUT_JSON}}
