@@ -1,0 +1,16 @@
+# core
+requests==2.32.3
+python-dotenv==1.0.1
+
+# data
+pandas==2.2.2
+numpy==1.26.4
+
+# technical indicators
+ta==0.11.0
+
+# storage
+sqlalchemy==2.0.31
+
+# logging / utils
+pytz==2024.1
