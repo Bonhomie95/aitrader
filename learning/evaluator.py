@@ -125,3 +125,4 @@ def evaluate_due_predictions(limit: int = 50) -> None:
     # -----------------------------
     if evaluated_count > 0:
         report(paper.account)
+
