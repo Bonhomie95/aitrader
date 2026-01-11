@@ -1,21 +1,30 @@
-from typing import Dict, Any
-from config.settings import settings
-from apis.news.yahoo import fetch_yahoo_news
-from apis.news.generic import fetch_generic_news
-from apis.news.normalizer import normalize_news
-from apis.news.sentiment import analyze_news
+from apis.finnhub.news import fetch_company_news
 
 
-def get_news_impact(symbol: str) -> Dict[str, Any]:
-    lookback = int(getattr(settings, "NEWS_LOOKBACK_HOURS", 48))
+def get_news_impact(symbol: str) -> dict:
+    news = fetch_company_news(symbol)
 
-    yahoo = fetch_yahoo_news(symbol, lookback_hours=lookback)
-    generic = fetch_generic_news(symbol)
+    if not news:
+        return {"impact": {"sentiment": 0.0, "risk": 0.0, "confidence_adjust": 0.0}}
 
-    items = normalize_news(yahoo + generic)
-    impact = analyze_news(items)
+    # Simple heuristic (can evolve)
+    sentiment = 0.0
+    risk = 0.0
+
+    for item in news[:5]:
+        headline = item.get("headline", "").lower()
+        if any(w in headline for w in ["lawsuit", "fraud", "sec", "bankrupt"]):
+            risk += 0.2
+        if any(w in headline for w in ["beats", "growth", "profit", "upgrade"]):
+            sentiment += 0.1
+
+    confidence_adjust = sentiment - risk
 
     return {
-        "items": items,
-        "impact": impact,
+        "impact": {
+            "sentiment": round(sentiment, 3),
+            "risk": round(risk, 3),
+            "confidence_adjust": round(confidence_adjust, 3),
+            "signals": news[:3],
+        }
     }

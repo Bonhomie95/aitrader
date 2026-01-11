@@ -1,244 +1,237 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Any, List, Tuple, Optional
-import csv
-import os
+from typing import List, Dict, Any, Optional, Tuple
 
 from storage.database import get_connection
-from config.settings import settings
 
 
 @dataclass
-class BinStats:
-    bin_lo: float
-    bin_hi: float
-    count: int
-    avg_conf: float
-    win_rate: float
-
-
-def _clamp01(x: float) -> float:
-    return max(0.0, min(1.0, x))
+class CalSample:
+    confidence: float
+    win: int  # 1 or 0
+    regime: str
+    action: str
 
 
 def fetch_calibration_samples(
     limit: int = 5000,
     include_hold: bool = False,
-    regime: str | None = None,
-) -> List[Tuple[float, int]]:
+    regime: Optional[str] = None,
+) -> List[CalSample]:
     """
-    Returns list of (confidence, win) samples from evaluated predictions.
-    win = 1 if reward > 0 else 0
-    Optionally filters by market regime.
+    Pull evaluated outcomes from performance table.
+    If regime is provided, filter by it (bull/bear/sideways).
     """
-    from storage.performance import init_performance_table
-    init_performance_table()
-
     conn = get_connection()
 
-    where_clauses = ["p.evaluated = 1"]
+    where = []
     params: list[Any] = []
 
     if not include_hold:
-        where_clauses.append("p.action != 'HOLD'")
+        where.append("action != 'HOLD'")
 
     if regime:
-        where_clauses.append("p.regime = ?")
-        params.append(regime)
+        where.append("regime = ?")
+        params.append(str(regime))
 
-    where_sql = " AND ".join(where_clauses)
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
 
     rows = conn.execute(
         f"""
-        SELECT
-            p.confidence AS confidence,
-            f.reward AS reward
-        FROM performance f
-        JOIN predictions p ON p.id = f.prediction_id
-        WHERE {where_sql}
-        ORDER BY f.evaluated_at DESC
+        SELECT confidence, win, regime, action
+        FROM performance
+        {where_sql}
+        ORDER BY id DESC
         LIMIT ?
         """,
-        (*params, limit),
+        (*params, int(limit)),
     ).fetchall()
 
-    samples: List[Tuple[float, int]] = []
-
+    out: List[CalSample] = []
     for r in rows:
-        conf = float(r["confidence"])
-        reward = float(r["reward"])
-        win = 1 if reward > 0 else 0
-        samples.append((_clamp01(conf), win))
-
-    return samples
+        c = float(r["confidence"])
+        w = int(r["win"])
+        out.append(
+            CalSample(
+                confidence=c, win=w, regime=str(r["regime"]), action=str(r["action"])
+            )
+        )
+    return out
 
 
 def compute_reliability_bins(
-    samples: List[Tuple[float, int]],
+    samples: List[CalSample],
     n_bins: int = 10,
-) -> List[BinStats]:
+) -> List[Dict[str, float]]:
     """
-    Standard reliability diagram bins.
+    Produce reliability bins: predicted_confidence vs observed_win_rate.
     """
     if not samples:
         return []
 
-    bins: List[List[Tuple[float, int]]] = [[] for _ in range(n_bins)]
+    xs = [s.confidence for s in samples]
+    min_c = max(0.0, min(xs))
+    max_c = min(1.0, max(xs))
 
-    for conf, win in samples:
-        idx = min(n_bins - 1, int(conf * n_bins))
-        bins[idx].append((conf, win))
+    if max_c - min_c < 1e-9:
+        # All confidences identical -> single bin
+        win_rate = sum(s.win for s in samples) / max(1, len(samples))
+        return [
+            {
+                "bin_center": float(min_c),
+                "avg_conf": float(min_c),
+                "win_rate": float(win_rate),
+                "count": float(len(samples)),
+            }
+        ]
 
-    stats: List[BinStats] = []
-    for i, b in enumerate(bins):
-        lo = i / n_bins
-        hi = (i + 1) / n_bins
-        if not b:
-            stats.append(BinStats(lo, hi, 0, 0.0, 0.0))
+    # uniform bins across [min_c, max_c]
+    edges: List[float] = []
+    step = (max_c - min_c) / n_bins
+    for i in range(n_bins + 1):
+        edges.append(min_c + i * step)
+
+    bins: List[List[CalSample]] = [[] for _ in range(n_bins)]
+    for s in samples:
+        # map to bin index
+        idx = int((s.confidence - min_c) / step) if step > 0 else 0
+        if idx >= n_bins:
+            idx = n_bins - 1
+        if idx < 0:
+            idx = 0
+        bins[idx].append(s)
+
+    out: List[Dict[str, float]] = []
+    for i, bucket in enumerate(bins):
+        if not bucket:
             continue
-        avg_conf = sum(x for x, _ in b) / len(b)
-        win_rate = sum(w for _, w in b) / len(b)
-        stats.append(BinStats(lo, hi, len(b), round(avg_conf, 4), round(win_rate, 4)))
+        avg_conf = sum(b.confidence for b in bucket) / len(bucket)
+        win_rate = sum(b.win for b in bucket) / len(bucket)
+        bin_center = (edges[i] + edges[i + 1]) / 2
 
-    return stats
-
-
-def expected_calibration_error(bin_stats: List[BinStats]) -> float:
-    """
-    ECE = sum_k (n_k / n) * |acc_k - conf_k|
-    """
-    total = sum(b.count for b in bin_stats)
-    if total == 0:
-        return 0.0
-
-    ece = 0.0
-    for b in bin_stats:
-        if b.count == 0:
-            continue
-        weight = b.count / total
-        ece += weight * abs(b.win_rate - b.avg_conf)
-
-    return round(ece, 4)
-
-
-def brier_score(samples: List[Tuple[float, int]]) -> float:
-    """
-    Brier = mean((p - y)^2)
-    """
-    if not samples:
-        return 0.0
-    s = 0.0
-    for p, y in samples:
-        s += (p - y) ** 2
-    return round(s / len(samples), 6)
-
-
-def fit_isotonic_like_map(
-    bin_stats: List[BinStats],
-) -> List[Tuple[float, float]]:
-    """
-    Simple monotonic calibration map using bin midpoints and pooled adjacent violators (PAV-like).
-    We keep it lightweight: enforce non-decreasing win_rate across bins by pooling.
-
-    Returns list of (x_conf, y_calibrated) points to be used in piecewise linear mapping.
-    """
-    # Use bin midpoints as x; win_rate as y
-    points: List[Tuple[float, float, int]] = []
-    for b in bin_stats:
-        if b.count == 0:
-            continue
-        x = (b.bin_lo + b.bin_hi) / 2.0
-        y = b.win_rate
-        points.append((x, y, b.count))
-
-    if not points:
-        return [(0.0, 0.0), (1.0, 1.0)]
-
-    # Pool adjacent violators for monotonic y
-    pooled: List[Tuple[float, float, int]] = []
-    for x, y, w in points:
-        pooled.append((x, y, w))
-        while len(pooled) >= 2 and pooled[-2][1] > pooled[-1][1]:
-            x1, y1, w1 = pooled[-2]
-            x2, y2, w2 = pooled[-1]
-            w = w1 + w2
-            y = (y1 * w1 + y2 * w2) / w
-            x = (x1 * w1 + x2 * w2) / w
-            pooled = pooled[:-2]
-            pooled.append((x, y, w))
-
-    # Return as (x, y) sorted by x
-    out = sorted([(round(x, 4), round(_clamp01(y), 4)) for x, y, _ in pooled], key=lambda t: t[0])
-
-    # Add endpoints for stable interpolation
-    if out[0][0] > 0.0:
-        out = [(0.0, out[0][1])] + out
-    if out[-1][0] < 1.0:
-        out = out + [(1.0, out[-1][1])]
+        out.append(
+            {
+                "bin_center": float(bin_center),
+                "avg_conf": float(avg_conf),
+                "win_rate": float(win_rate),
+                "count": float(len(bucket)),
+            }
+        )
 
     return out
 
 
-def apply_calibration_map(conf: float, mapping: List[Tuple[float, float]]) -> float:
+def fit_isotonic_like_map(
+    bins: List[Dict[str, float]],
+) -> List[Tuple[float, float]]:
     """
-    Piecewise linear interpolation on mapping points.
+    Approximate isotonic regression:
+    Make win_rate monotonic non-decreasing over increasing avg_conf.
+    Output mapping points: (confidence_in, calibrated_out)
     """
-    conf = _clamp01(conf)
-    if not mapping:
-        return conf
+    if not bins:
+        return []
 
-    if conf <= mapping[0][0]:
+    # sort by avg_conf ascending
+    bins_sorted = sorted(bins, key=lambda b: float(b["avg_conf"]))
+    xs = [float(b["avg_conf"]) for b in bins_sorted]
+    ys = [float(b["win_rate"]) for b in bins_sorted]
+
+    # pool-adjacent-violators (PAV) style merge
+    blocks: List[Dict[str, float]] = []
+    for x, y, b in zip(xs, ys, bins_sorted):
+        blocks.append(
+            {
+                "x_sum": x * float(b["count"]),
+                "w_sum": float(b["count"]),
+                "y_sum": y * float(b["count"]),
+            }
+        )
+
+        # fix violations: ensure non-decreasing y_avg
+        while len(blocks) >= 2:
+            y1 = blocks[-2]["y_sum"] / max(1e-9, blocks[-2]["w_sum"])
+            y2 = blocks[-1]["y_sum"] / max(1e-9, blocks[-1]["w_sum"])
+            if y2 + 1e-12 < y1:
+                # merge last two
+                m = {
+                    "x_sum": blocks[-2]["x_sum"] + blocks[-1]["x_sum"],
+                    "w_sum": blocks[-2]["w_sum"] + blocks[-1]["w_sum"],
+                    "y_sum": blocks[-2]["y_sum"] + blocks[-1]["y_sum"],
+                }
+                blocks = blocks[:-2] + [m]
+            else:
+                break
+
+    mapping: List[Tuple[float, float]] = []
+    for blk in blocks:
+        x_avg = blk["x_sum"] / max(1e-9, blk["w_sum"])
+        y_avg = blk["y_sum"] / max(1e-9, blk["w_sum"])
+        mapping.append((float(x_avg), float(y_avg)))
+
+    # enforce 0..1 clamp
+    mapping = [(max(0.0, min(1.0, x)), max(0.0, min(1.0, y))) for x, y in mapping]
+    mapping.sort(key=lambda p: p[0])
+    return mapping
+
+
+def apply_calibration_map(
+    confidence: float, mapping: List[Tuple[float, float]]
+) -> float:
+    """
+    Piecewise-linear interpolation across mapping points.
+    """
+    c = float(confidence)
+    if not mapping:
+        return max(0.0, min(1.0, c))
+
+    c = max(0.0, min(1.0, c))
+
+    if c <= mapping[0][0]:
         return float(mapping[0][1])
-    if conf >= mapping[-1][0]:
+    if c >= mapping[-1][0]:
         return float(mapping[-1][1])
 
-    for i in range(1, len(mapping)):
-        x0, y0 = mapping[i - 1]
+    for i in range(len(mapping) - 1):
         x1, y1 = mapping[i]
-        if x0 <= conf <= x1:
-            if x1 == x0:
-                return float(y1)
-            t = (conf - x0) / (x1 - x0)
-            return float(round(y0 + t * (y1 - y0), 4))
+        x2, y2 = mapping[i + 1]
+        if x1 <= c <= x2:
+            if abs(x2 - x1) < 1e-9:
+                return float(y2)
+            t = (c - x1) / (x2 - x1)
+            return float(y1 + t * (y2 - y1))
 
-    return conf
-
-
-def export_bins_csv(bin_stats: List[BinStats], out_path: str) -> None:
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["bin_lo", "bin_hi", "count", "avg_conf", "win_rate"])
-        for b in bin_stats:
-            w.writerow([b.bin_lo, b.bin_hi, b.count, b.avg_conf, b.win_rate])
+    return float(mapping[-1][1])
 
 
 def run_calibration_report(
     n_bins: int = 10,
     sample_limit: int = 5000,
     include_hold: bool = False,
+    regime: Optional[str] = None,
 ) -> Dict[str, Any]:
-    samples = fetch_calibration_samples(limit=sample_limit, include_hold=include_hold)
+    """
+    Compute bins + isotonic-like map.
+    """
+    samples = fetch_calibration_samples(
+        limit=sample_limit, include_hold=include_hold, regime=regime
+    )
     bins = compute_reliability_bins(samples, n_bins=n_bins)
-
-    ece = expected_calibration_error(bins)
-    brier = brier_score(samples)
     mapping = fit_isotonic_like_map(bins)
 
-    # Persist mapping to policy so DecisionEngine can use it
-    from storage.policy import set_policy
-    set_policy("confidence_calibration", {"mapping": mapping, "n_bins": n_bins})
-
-    # Export CSV for inspection
-    out_dir = getattr(settings, "SIGNAL_OUT_DIR", "./signals")
-    export_bins_csv(bins, os.path.join(out_dir, "calibration_bins.csv"))
+    # simple diagnostic metrics
+    count = len(samples)
+    avg_conf = sum(s.confidence for s in samples) / max(1, count) if count else 0.0
+    win_rate = sum(s.win for s in samples) / max(1, count) if count else 0.0
 
     return {
-        "samples": len(samples),
-        "bins": [b.__dict__ for b in bins],
-        "ece": ece,
-        "brier": brier,
-        "mapping": mapping,
-        "csv": os.path.join(out_dir, "calibration_bins.csv"),
+        "count": count,
+        "avg_conf": round(float(avg_conf), 4),
+        "win_rate": round(float(win_rate), 4),
+        "n_bins": int(n_bins),
+        "bins": bins,
+        "mapping": [(round(x, 4), round(y, 4)) for x, y in mapping],
+        "regime": regime,
+        "include_hold": include_hold,
     }

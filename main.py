@@ -1,4 +1,3 @@
-from apis.schwab.market_data import SchwabMarketData
 from config.symbols import ALL_SYMBOLS
 from storage.predictions import init_predictions_table, save_prediction
 from utils.logger import setup_logger
@@ -7,18 +6,24 @@ from ai.decision_engine import DecisionEngine
 from config.settings import horizon_minutes
 from execution.signals import export_signal
 
+# Data sources (ACTIVE)
+from apis.yahoo.history import fetch_price_history
+
+# NOTE:
+# - Schwab is NOT used here
+# - Finnhub quotes are NOT used here (Phase 8 evaluator only)
+
 
 log = setup_logger("ai-trader")
 
 
 def main() -> None:
-    log.info("🚀 AI Trader starting (Phase 6.1 – News-aware + Signals)")
+    log.info("🚀 AI Trader starting (Phase 6.1 – Yahoo + Finnhub wired)")
 
     # -----------------------------
     # Init
     # -----------------------------
     init_predictions_table()
-    market = SchwabMarketData()
     engine = DecisionEngine()
 
     # -----------------------------
@@ -26,14 +31,17 @@ def main() -> None:
     # -----------------------------
     for symbol in ALL_SYMBOLS:
         try:
-            data = market.get_daily_history(symbol)
+            # -----------------------------
+            # Fetch historical candles (Yahoo)
+            # -----------------------------
+            candles = fetch_price_history(
+                symbol=symbol,
+                range_="6mo",
+                interval="1d",
+            )
 
-            if not isinstance(data, dict):
-                raise RuntimeError("Invalid Schwab response")
-
-            candles = data.get("candles")
             if not isinstance(candles, list) or not candles:
-                raise RuntimeError("No candle data")
+                raise RuntimeError("No candle data returned")
 
             # -----------------------------
             # Feature building
@@ -41,7 +49,7 @@ def main() -> None:
             features = build_feature_set(candles)
 
             # -----------------------------
-            # Decision
+            # Decision (AI)
             # -----------------------------
             decision = engine.decide(symbol, features)
 
@@ -74,7 +82,7 @@ def main() -> None:
             # -----------------------------
             # Signal export (Phase 7)
             # -----------------------------
-            if decision["passed_gate"]:
+            if decision.get("passed_gate"):
                 export_signal(decision)
 
             log.info(

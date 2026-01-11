@@ -39,6 +39,10 @@ class Settings:
     # NEWSAPI
     NEWS_GENERIC_API_KEY: str = os.getenv("NEWS_GENERIC_API_KEY", "")
 
+    # FINNHUB & FMP
+    FINNHUB_API_KEY: str = os.getenv("FINNHUB_API_KEY", "d3v6gvpr01qt2ctoahj0d3v6gvpr01qt2ctoahjg")
+    FMP_API_KEY: str = os.getenv("FMP_API_KEY", "")
+
     # -----------------
     # Schwab — Accounts & Trading (FUTURE)
     # -----------------

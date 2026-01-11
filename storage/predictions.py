@@ -1,6 +1,6 @@
 import json
 from datetime import datetime, timedelta
-from typing import Any
+from typing import List, Dict
 from storage.database import get_connection
 
 
@@ -19,13 +19,15 @@ def init_predictions_table() -> None:
             confidence REAL NOT NULL,
             threshold REAL NOT NULL,
             regime TEXT NOT NULL,
+
             entry_price REAL NOT NULL,
-            horizon_minutes INTEGER NOT NULL,
             entry_ts TEXT NOT NULL,
+
+            horizon_minutes INTEGER NOT NULL,
             due_at TEXT NOT NULL,
             evaluated INTEGER NOT NULL DEFAULT 0,
 
-            -- Phase 6.1
+            -- News context (Phase 6)
             news_sentiment REAL,
             news_risk REAL,
             news_adjust REAL,
@@ -39,7 +41,6 @@ def init_predictions_table() -> None:
 
 
 def save_prediction(
-    *,
     symbol: str,
     action: str,
     confidence: float,
@@ -53,7 +54,7 @@ def save_prediction(
     news_adjust: float,
 ) -> int:
     entry_ts = utc_now()
-    due_at = (datetime.utcnow() + timedelta(minutes=int(horizon_minutes))).isoformat()
+    due_at = (datetime.utcnow() + timedelta(minutes=horizon_minutes)).isoformat()
 
     conn = get_connection()
     cur = conn.execute(
@@ -65,58 +66,50 @@ def save_prediction(
             threshold,
             regime,
             entry_price,
-            horizon_minutes,
             entry_ts,
+            horizon_minutes,
             due_at,
-            features,
             news_sentiment,
             news_risk,
-            news_adjust
+            news_adjust,
+            features
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             symbol,
             action,
-            float(confidence),
-            float(threshold),
+            confidence,
+            threshold,
             regime,
             float(entry_price),
-            int(horizon_minutes),
             entry_ts,
+            int(horizon_minutes),
             due_at,
-            json.dumps(features, ensure_ascii=False),
-            float(news_sentiment),
-            float(news_risk),
-            float(news_adjust),
+            news_sentiment,
+            news_risk,
+            news_adjust,
+            json.dumps(features),
         ),
     )
     conn.commit()
 
-    prediction_id = cur.lastrowid
-    if prediction_id is None:
-        raise RuntimeError("Failed to persist prediction (no row id)")
+    if cur.lastrowid is None:
+        raise RuntimeError("Failed to persist prediction")
 
-    return int(prediction_id)
+    return int(cur.lastrowid)
 
 
-def fetch_due_predictions(limit: int = 50) -> list[dict]:
+def fetch_due_predictions(limit: int = 50) -> List[Dict]:
     conn = get_connection()
     now_iso = datetime.utcnow().isoformat()
 
     rows = conn.execute(
         """
-        SELECT
-            id,
-            symbol,
-            action,
-            confidence,
-            regime,
-            entry_price,
-            entry_ts,
-            due_at
+        SELECT *
         FROM predictions
-        WHERE evaluated = 0 AND due_at <= ?
+        WHERE evaluated = 0
+          AND due_at <= ?
         ORDER BY due_at ASC
         LIMIT ?
         """,

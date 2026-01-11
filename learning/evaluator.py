@@ -1,21 +1,22 @@
-# learning/evaluator.py
 from datetime import datetime
 from storage.predictions import fetch_due_predictions, mark_evaluated
 from storage.performance import init_performance_table
 from learning.updater import process_prediction
 from apis.schwab.market_data import SchwabMarketData
-from apis.schwab.quotes import SchwabQuotes
 from utils.logger import setup_logger
 from paper.engine import PaperTradingEngine
 from paper.reporter import report
+from execution.exits import get_exit_price
 
 log = setup_logger("evaluator")
 
 
 def evaluate_due_predictions(limit: int = 50) -> None:
     """
-    Pull due predictions, fetch exit price (Phase 8),
-    update learning memory, and run paper trading simulation.
+    Phase 8 evaluator:
+    - fetch due predictions
+    - compute accurate exit price
+    - update learning + paper account
     """
     init_performance_table()
 
@@ -25,9 +26,7 @@ def evaluate_due_predictions(limit: int = 50) -> None:
         return
 
     market = SchwabMarketData()
-    quotes = SchwabQuotes()
     paper = PaperTradingEngine()
-
     evaluated_count = 0
 
     for p in due:
@@ -37,6 +36,7 @@ def evaluate_due_predictions(limit: int = 50) -> None:
         confidence = float(p["confidence"])
         entry_price = float(p["entry_price"])
         regime = str(p["regime"])
+        entry_ts = str(p["entry_ts"])
 
         try:
             # -----------------------------
@@ -53,34 +53,16 @@ def evaluate_due_predictions(limit: int = 50) -> None:
             daily_close = float(candles[-1]["close"])
 
             # -----------------------------
-            # Phase 8: intraday quote exit
+            # Phase 8: single-source exit pricing
             # -----------------------------
-            entry_ts = datetime.fromisoformat(p["entry_ts"])
-            elapsed_minutes = (datetime.utcnow() - entry_ts).total_seconds() / 60
-
-            if elapsed_minutes < 1440:  # intraday / swing
-                try:
-                    q = quotes.get_quote(symbol)
-                    quote = q.get(symbol) or q.get(symbol.upper())
-
-                    if not isinstance(quote, dict):
-                        raise RuntimeError("Malformed quote response")
-
-                    last_price = (
-                        quote.get("last") or quote.get("mark") or quote.get("close")
-                    )
-
-                    if not isinstance(last_price, (int, float)):
-                        raise RuntimeError("Invalid quote price")
-
-                    exit_price = float(last_price)
-
-                except Exception as qe:
-                    log.warning(f"{symbol}: quote fallback → daily close ({qe})")
-                    exit_price = daily_close
-            else:
-                # long horizon → daily close
-                exit_price = daily_close
+            exit_price = get_exit_price(
+                symbol=symbol,
+                action=action,
+                entry_price=entry_price,
+                entry_ts=entry_ts,
+                fallback_close=daily_close,
+                confidence=confidence,
+            )
 
             # -----------------------------
             # Paper trading
@@ -120,9 +102,5 @@ def evaluate_due_predictions(limit: int = 50) -> None:
         except Exception as e:
             log.error(f"❌ Evaluate failed for {symbol} #{pid}: {e}")
 
-    # -----------------------------
-    # Report
-    # -----------------------------
     if evaluated_count > 0:
         report(paper.account)
-
