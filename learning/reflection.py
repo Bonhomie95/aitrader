@@ -3,8 +3,7 @@ from typing import Any, Dict, List
 from storage.database import get_connection
 from storage.policy import set_policy
 from ai.ollama.client import OllamaClient
-from ai.ollama.parser import parse_decision  # reuse extractor for JSON block
-
+from ai.ollama.parser import parse_decision 
 
 def _last_performance(n: int = 120) -> List[Dict[str, Any]]:
     conn = get_connection()
